@@ -1045,11 +1045,36 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
 
   function currentObjects(){ return state.steps[state.currentStep].objects; }
 
+  // Stacking order is by type, not by the order things were added: cones at
+  // the bottom, players above them, balls always on top. Used for both
+  // drawing and clicking, so whatever looks on top is what you grab — a ball
+  // on a player's foot used to get buried (and unclickable) whenever the
+  // player happened to be added after it.
+  const LAYER_RANK = { cone:0, player:1, ball:2 };
+  function layerOrdered(objs){
+    return objs.map((o,i)=>({o,i}))
+      .sort((a,b)=> ((LAYER_RANK[a.o.type]||0)-(LAYER_RANK[b.o.type]||0)) || (a.i-b.i))
+      .map(e=>e.o);
+  }
   function hitTest(objs, x, y){
-    for(let i=objs.length-1;i>=0;i--){
-      const o=objs[i];
-      const r = o.type==='cone' ? 11 : (o.type==='ball' ? 10 : RADIUS);
+    const ordered = layerOrdered(objs);
+    // 1) a ball you can actually see under the pointer wins, even when it
+    //    sits right on top of a player's foot
+    for(let i=ordered.length-1;i>=0;i--){
+      const o = ordered[i];
+      if(o.type==='ball' && Math.hypot(o.x-x,o.y-y) <= 12) return o;
+    }
+    // 2) cones and players, topmost first
+    for(let i=ordered.length-1;i>=0;i--){
+      const o = ordered[i];
+      if(o.type==='ball') continue;
+      const r = o.type==='cone' ? 11 : RADIUS;
       if(Math.hypot(o.x-x,o.y-y) <= r+9) return o;
+    }
+    // 3) finally, a roomier grab area for balls out in open space
+    for(let i=ordered.length-1;i>=0;i--){
+      const o = ordered[i];
+      if(o.type==='ball' && Math.hypot(o.x-x,o.y-y) <= 19) return o;
     }
     return null;
   }
@@ -3007,7 +3032,7 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
   }
 
   function drawObjects(objs){
-    objs.forEach(o=>{
+    layerOrdered(objs).forEach(o=>{
       ctx.save();
       ctx.globalAlpha = o.alpha!==undefined ? o.alpha : 1;
       if(o.type==='cone'){
