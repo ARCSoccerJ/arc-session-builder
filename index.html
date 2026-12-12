@@ -72,7 +72,7 @@
     api.signIn = (email, password)=> signInWithEmailAndPassword(auth, email, password);
     api.signOut = ()=> fbSignOut(auth);
 
-    api.saveSession = async ({name, tags, blob, drillData})=>{
+    api.saveSession = async ({name, tags, blob, drillData, machine})=>{
       if(!auth.currentUser) throw new Error('Not signed in');
       const path = 'gifs/' + Date.now() + '_' + Math.random().toString(36).slice(2,8) + '.gif';
       const fileRef = ref(storage, path);
@@ -83,6 +83,9 @@
         tags: tags || [],
         url, storagePath: path,
         drillData: drillData ? JSON.stringify(drillData) : null,
+        // ARC machine settings + eligible gates, readable without parsing drillData
+        // (the machine's training-library sync lists only docs that have this)
+        machine: machine || null,
         createdAt: Date.now(),
         createdBy: auth.currentUser.email
       });
@@ -398,6 +401,23 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
   }
   .checkbox-option input{accent-color:var(--yellow);margin:0;}
   .checkbox-option:has(input:checked){color:var(--chalk);}
+  /* ARC machine settings panel */
+  .m-hint{font-size:11.5px;color:var(--chalk-dim);margin:-2px 0 6px;}
+  .m-enable{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;color:var(--chalk);cursor:pointer;margin:6px 0 2px;}
+  .m-enable input{accent-color:var(--yellow);width:16px;height:16px;}
+  .machine-fields{display:flex;flex-direction:column;gap:2px;}
+  .m-sub{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--yellow);margin:12px 0 0;}
+  .m-sub small{text-transform:none;letter-spacing:0;color:var(--chalk-dim);font-size:11.5px;}
+  .m-line{display:flex;justify-content:space-between;align-items:baseline;font-size:12.5px;color:var(--chalk-dim);margin:8px 0 3px;}
+  .m-line b{color:var(--chalk);font-weight:600;}
+  .m-field input[type=range]{width:100%;accent-color:var(--yellow);margin:0;}
+  .m-field select.text-input{padding:6px 8px;}
+  .m-pair{display:flex;gap:8px;align-items:center;font-size:11.5px;color:var(--chalk-dim);}
+  .m-pair input[type=range]{flex:1;}
+  .m-switch{display:flex;align-items:center;justify-content:space-between;font-size:12.5px;color:var(--chalk);margin:8px 0 0;cursor:pointer;}
+  .m-switch input{accent-color:var(--yellow);width:16px;height:16px;}
+  .m-warn{font-size:12px;color:#F0A35E;background:rgba(240,163,94,0.10);border:1px solid rgba(240,163,94,0.35);border-radius:7px;padding:7px 9px;margin-top:8px;}
+  .m-warn div+div{margin-top:3px;}
   .checkbox-row{display:flex;gap:18px;}
   .checkbox-row .checkbox-option{
     background:rgba(0,0,0,0.18);border:1px solid var(--board-line);border-radius:7px;
@@ -652,24 +672,16 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
 
         <div class="divider"></div>
 
-        <div class="field-label">Gate Timing</div>
-        <div class="radio-group" id="gateTimingGroup">
-          <label class="radio-option"><input type="radio" name="gateTiming" value="before" checked> Before the ball is played</label>
-          <label class="radio-option"><input type="radio" name="gateTiming" value="received"> As the ball is received</label>
-          <label class="radio-option"><input type="radio" name="gateTiming" value="after"> After the ball is received</label>
-        </div>
+        <div class="field-label">Gates Selected</div>
+        <div class="m-hint">The gates the machine may pick from. Same numbers as on the arena.</div>
+        <div class="checkbox-grid" id="gatesSelectedGrid"></div>
 
         <div class="divider"></div>
 
-        <div class="field-label">Gates Selected</div>
-        <div class="checkbox-grid" id="gatesSelectedGrid"></div>
-
-        <div class="field-label">Number of Gates</div>
-        <div class="checkbox-row" id="numberOfGatesGroup">
-          <label class="checkbox-option"><input type="checkbox" value="1"> 1</label>
-          <label class="checkbox-option"><input type="checkbox" value="2"> 2</label>
-          <label class="checkbox-option"><input type="checkbox" value="3"> 3</label>
-        </div>
+        <!-- ARC machine settings: same options and ranges as the operator console -->
+        <label class="m-enable"><input type="checkbox" id="machineEnabled"> Run on the ARC machine</label>
+        <div id="machineFields" class="machine-fields hidden"></div>
+        <div id="machineWarnings" class="m-warn hidden"></div>
 
         <div class="divider"></div>
 
@@ -959,7 +971,8 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     session: {
       name:'', type:'', focus:'', gateTiming:'before', notes:'', tags: [], side:'both',
       gatesSelected: new Array(18).fill(false),
-      numberOfGates: new Array(3).fill(false) // index0=1, index1=2, index2=3
+      numberOfGates: new Array(3).fill(false), // index0=1, index1=2, index2=3 (legacy, no longer edited)
+      machine: null // ARC machine settings, see "ARC machine settings" below
     }
   };
 
@@ -1013,9 +1026,30 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
       gates: mirrorGatesArray(step.gates)
     }));
   }
+  // gate label n -> label of the gate at its mirror position (1<->18, 2<->17 ...),
+  // derived from the same geometry as GATE_MIRROR_MAP
+  const GATE_LABEL_MIRROR = (function(){
+    const map = {};
+    gatePositions.forEach((g,i)=>{
+      const m = gatePositions[GATE_MIRROR_MAP[i]];
+      if(g.label && m && m.label) map[Number(g.label)] = Number(m.label);
+    });
+    return map;
+  })();
   function computeMirroredSession(){
     const s = JSON.parse(JSON.stringify(state.session));
     s.side = s.side==='left' ? 'right' : (s.side==='right' ? 'left' : s.side);
+    // Gates Selected and machine aim flip with the drill
+    if(Array.isArray(s.gatesSelected)){
+      const src = s.gatesSelected.slice();
+      s.gatesSelected = src.map((_, i)=> !!src[(GATE_LABEL_MIRROR[i+1] || i+1) - 1]);
+    }
+    if(s.machine){
+      const neg = v => v === 0 ? 0 : -v;
+      s.machine.leftRightDeg = neg(s.machine.leftRightDeg);
+      s.machine.leftRightRange = [neg(s.machine.leftRightRange[1]), neg(s.machine.leftRightRange[0])];
+      s.machine.suggested.spinPercent = neg(s.machine.suggested.spinPercent);
+    }
     return s;
   }
   function updateSaveMirrorBtnState(){
@@ -1283,7 +1317,8 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     state.session = {
       name:'', type:'', focus:'', gateTiming:'before', notes:'', tags:[], side:'both',
       gatesSelected: new Array(18).fill(false),
-      numberOfGates: new Array(3).fill(false)
+      numberOfGates: new Array(3).fill(false),
+      machine: null
     };
     syncSessionSettingsUI();
     render();
@@ -1310,6 +1345,227 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
       state.session.numberOfGates[Number(cb.value)-1] = cb.checked;
     });
   });
+
+  // ---------- ARC machine settings ----------
+  // Mirrors the operator console (Arc tablet app, kiosk setup screen) option
+  // for option and range for range; see docs/INTEGRATION.md in the Arc repo.
+  // Stored as state.session.machine (null = not a machine session). The five
+  // values under `suggested` load as defaults the operator can still adjust;
+  // everything else is fixed by the session.
+  const MACHINE_GAME_MODES = [
+    ['AUTO_FEED','Auto Feed'], ['MANUAL_FEED','Manual Feed'], ['TIC_TAC_TOE','Tic-Tac-Toe'],
+    ['FOUR_SQUARE','Four Square'], ['PARK_IT','Park It'], ['ARC_SCORE','ARC Score']
+  ];
+  const MACHINE_LENGTHS = [
+    ['10 Balls',{balls:10}], ['20 Balls',{balls:20}], ['30 Balls',{balls:30}], ['40 Balls',{balls:40}], ['50 Balls',{balls:50}],
+    ['15 Seconds',{seconds:15}], ['30 Seconds',{seconds:30}], ['45 Seconds',{seconds:45}],
+    ['1 Minute',{seconds:60}], ['2 Minutes',{seconds:120}], ['3 Minutes',{seconds:180}],
+    ['4 Minutes',{seconds:240}], ['5 Minutes',{seconds:300}], ['Unlimited',{unlimited:true}]
+  ];
+  const MACHINE_LEVELS = [1,7,13,19,25,31];
+  // [min, max, step] per numeric setting, matching the console sliders
+  const MACHINE_RANGES = {
+    gateCount:[1,5,1], distractionGates:[0,10,1], leftRightDeg:[-30,30,1],
+    speedMph:[15,50,1], spinPercent:[-100,100,1], elevationDeg:[0,35,1],
+    gateTimingS:[-10,10,0.1], launchTimingS:[0,10,0.1]
+  };
+  function defaultMachine(){
+    return {
+      version:1, gameMode:'AUTO_FEED', length:{balls:20}, startingLevel:1,
+      gateCount:1, distractionGates:0, jitter:false, garbageGates:false,
+      leftRightDeg:0, leftRightRange:[-10,10],
+      suggested:{ speedMph:25, spinPercent:0, elevationDeg:10, elevationRange:[0,10], gateTimingS:0, launchTimingS:3 }
+    };
+  }
+  function clampTo(k, v){
+    const [lo,hi,step] = MACHINE_RANGES[k];
+    v = Math.min(hi, Math.max(lo, Number(v)));
+    return step < 1 ? Math.round(v*10)/10 : Math.round(v);
+  }
+  // fills any missing fields with defaults and pulls every value into range,
+  // so an older or hand-edited session can never carry an out-of-range value
+  function normalizeMachine(m){
+    if(!m) return null;
+    const d = defaultMachine();
+    const out = Object.assign({}, d, m);
+    out.suggested = Object.assign({}, d.suggested, m.suggested || {});
+    if(!MACHINE_GAME_MODES.some(([k])=>k===out.gameMode)) out.gameMode = d.gameMode;
+    if(!MACHINE_LENGTHS.some(([,l])=>JSON.stringify(l)===JSON.stringify(out.length))) out.length = d.length;
+    if(!MACHINE_LEVELS.includes(out.startingLevel)) out.startingLevel = 1;
+    ['gateCount','distractionGates','leftRightDeg'].forEach(k=>{ out[k] = clampTo(k, out[k]); });
+    ['speedMph','spinPercent','elevationDeg','gateTimingS','launchTimingS'].forEach(k=>{ out.suggested[k] = clampTo(k, out.suggested[k]); });
+    const pair = (arr, k, dflt)=>{
+      const a = Array.isArray(arr) && arr.length===2 ? arr.map(v=>clampTo(k,v)) : dflt.slice();
+      return a[0] <= a[1] ? a : [a[1], a[0]];
+    };
+    out.leftRightRange = pair(out.leftRightRange, 'leftRightDeg', d.leftRightRange);
+    out.suggested.elevationRange = pair(out.suggested.elevationRange, 'elevationDeg', d.suggested.elevationRange);
+    out.jitter = !!out.jitter; out.garbageGates = !!out.garbageGates; out.version = 1;
+    return out;
+  }
+  const isArcScore = m => m.gameMode === 'ARC_SCORE';
+  const usesLaunchTiming = m => m.gameMode !== 'ARC_SCORE' && m.gameMode !== 'MANUAL_FEED';
+  const usesDistraction = m => m.gameMode === 'AUTO_FEED' || m.gameMode === 'MANUAL_FEED';
+  function lengthLabel(len){
+    const hit = MACHINE_LENGTHS.find(([,l])=>JSON.stringify(l)===JSON.stringify(len));
+    return hit ? hit[0] : '—';
+  }
+  function modeLabel(k){ const hit = MACHINE_GAME_MODES.find(([key])=>key===k); return hit ? hit[1] : k; }
+  const fmtSec = v => (v > 0 ? '+' : '') + Number(v).toFixed(1) + 's';
+  const fmtDeg = v => v + '°';
+
+  // gate numbers the machine may actually pick (garbage gates 9 and 10 drop out)
+  function machineEligibleGates(m, gatesSelected){
+    return gateNumberList(gatesSelected).filter(n=> !(m && m.garbageGates && (n===9 || n===10)));
+  }
+  function machineProblems(m, gatesSelected){
+    const errs = [], notes = [];
+    const picked = gateNumberList(gatesSelected);
+    const eligible = machineEligibleGates(m, gatesSelected);
+    if(!picked.length) errs.push('Select the gates the machine may pick from (Gates Selected, above).');
+    else if(eligible.length < m.gateCount) errs.push('Gate count is ' + m.gateCount + ' but only ' + eligible.length + ' usable gate' + (eligible.length===1?' is':'s are') + ' selected.');
+    if(m.garbageGates && picked.some(n=>n===9 || n===10)) notes.push('Garbage gates is on, so gates 9 and 10 will be ignored.');
+    return { errs, notes };
+  }
+  // the block saved to the library: settings plus the eligible gate numbers
+  function machineForExport(session){
+    const m = normalizeMachine(session && session.machine);
+    if(!m) return null;
+    return Object.assign({}, m, { eligibleGates: machineEligibleGates(m, session.gatesSelected) });
+  }
+  // [label, value] rows for the GIF sidebar, print view and web view
+  function machineSummaryRows(m, gatesSelected){
+    m = normalizeMachine(m);
+    if(!m) return [];
+    const s = m.suggested;
+    const rows = [['Machine', modeLabel(m.gameMode) + ' · ' + (isArcScore(m) ? 'Start level ' + m.startingLevel : lengthLabel(m.length))]];
+    const eg = machineEligibleGates(m, gatesSelected);
+    rows.push(['Gates', m.gateCount + ' lit from ' + (eg.length ? eg.join(', ') : 'none')
+      + (usesDistraction(m) && m.distractionGates ? ' · ' + m.distractionGates + ' distraction' : '')
+      + (m.garbageGates ? ' · garbage gates on' : '')]);
+    const elev = m.jitter ? s.elevationRange.map(fmtDeg).join('–') : fmtDeg(s.elevationDeg);
+    const lr = m.jitter ? m.leftRightRange.map(fmtDeg).join(' to ') : fmtDeg(m.leftRightDeg);
+    rows.push(['Suggested', s.speedMph + ' mph · spin ' + s.spinPercent + '% · elevation ' + elev]);
+    rows.push(['Timing', 'gate ' + fmtSec(s.gateTimingS) + (usesLaunchTiming(m) ? ' · launch ' + Number(s.launchTimingS).toFixed(1) + 's' : '')
+      + ' · left/right ' + lr + (m.jitter ? ' (jitter)' : '')]);
+    return rows;
+  }
+
+  const machineEnabledBox = document.getElementById('machineEnabled');
+  const machineFields = document.getElementById('machineFields');
+  const machineWarnings = document.getElementById('machineWarnings');
+
+  function mSlider(path, label, value, fmt){
+    const k = path.split('.').pop();
+    const [lo,hi,step] = MACHINE_RANGES[k];
+    return '<div class="m-field"><div class="m-line"><span>' + label + '</span><b data-out="' + path + '">' + fmt(value) + '</b></div>'
+      + '<input type="range" data-path="' + path + '" data-fmt="' + label + '" min="' + lo + '" max="' + hi + '" step="' + step + '" value="' + value + '"></div>';
+  }
+  function mRangePair(path, rangeKey, label, pair){
+    const [lo,hi,step] = MACHINE_RANGES[rangeKey];
+    const one = (i)=> '<input type="range" data-path="' + path + '" data-idx="' + i + '" min="' + lo + '" max="' + hi + '" step="' + step + '" value="' + pair[i] + '">';
+    return '<div class="m-field"><div class="m-line"><span>' + label + '</span><b data-out="' + path + '">' + pair.map(fmtDeg).join(' to ') + '</b></div>'
+      + '<div class="m-pair">from ' + one(0) + '</div><div class="m-pair">to&nbsp;&nbsp;&nbsp;&nbsp; ' + one(1) + '</div></div>';
+  }
+  function mSelect(path, label, options, current){
+    return '<div class="m-field"><div class="m-line"><span>' + label + '</span></div><select class="text-input" data-path="' + path + '">'
+      + options.map(([val,text])=>'<option value="' + escapeHtml(val) + '"' + (val===current?' selected':'') + '>' + escapeHtml(text) + '</option>').join('')
+      + '</select></div>';
+  }
+  function mSwitch(path, label, on){
+    return '<label class="m-switch"><span>' + label + '</span><input type="checkbox" data-path="' + path + '"' + (on?' checked':'') + '></label>';
+  }
+  const FORMATTERS = {
+    'Gate count': v=>String(v), 'Distraction gates': v=>String(v), 'Left/right': fmtDeg,
+    'Speed': v=>v+' mph', 'Spin': v=>v+'%', 'Elevation': fmtDeg, 'Gate timing': fmtSec, 'Launch time': v=>Number(v).toFixed(1)+'s'
+  };
+
+  function renderMachineFields(){
+    const m = state.session.machine;
+    machineEnabledBox.checked = !!m;
+    machineFields.classList.toggle('hidden', !m);
+    if(!m){ machineFields.innerHTML = ''; updateMachineWarnings(); return; }
+    const s = m.suggested;
+    let h = '';
+    h += mSelect('gameMode', 'Game mode', MACHINE_GAME_MODES, m.gameMode);
+    if(isArcScore(m)){
+      h += mSelect('startingLevel', 'Starting level', MACHINE_LEVELS.map(l=>[String(l),'Level '+l]), String(m.startingLevel));
+    } else {
+      h += mSelect('length', 'Session length', MACHINE_LENGTHS.map(([t,l])=>[JSON.stringify(l),t]), JSON.stringify(m.length));
+    }
+    h += mSlider('gateCount', 'Gate count', m.gateCount, FORMATTERS['Gate count']);
+    if(usesDistraction(m)) h += mSlider('distractionGates', 'Distraction gates', m.distractionGates, FORMATTERS['Distraction gates']);
+    h += mSwitch('jitter', 'Jitter', m.jitter);
+    h += mSwitch('garbageGates', 'Garbage gates (ignore 9 &amp; 10)', m.garbageGates);
+    h += m.jitter ? mRangePair('leftRightRange', 'leftRightDeg', 'Left/right range', m.leftRightRange)
+                  : mSlider('leftRightDeg', 'Left/right', m.leftRightDeg, fmtDeg);
+    h += '<div class="m-sub">Suggested <small>— the operator can adjust these when loading</small></div>';
+    h += mSlider('suggested.speedMph', 'Speed', s.speedMph, FORMATTERS['Speed']);
+    h += mSlider('suggested.spinPercent', 'Spin', s.spinPercent, FORMATTERS['Spin']);
+    h += m.jitter ? mRangePair('suggested.elevationRange', 'elevationDeg', 'Elevation range', s.elevationRange)
+                  : mSlider('suggested.elevationDeg', 'Elevation', s.elevationDeg, fmtDeg);
+    h += mSlider('suggested.gateTimingS', 'Gate timing', s.gateTimingS, fmtSec);
+    if(usesLaunchTiming(m)) h += mSlider('suggested.launchTimingS', 'Launch time', s.launchTimingS, FORMATTERS['Launch time']);
+    machineFields.innerHTML = h;
+    updateMachineWarnings();
+  }
+  function updateMachineWarnings(){
+    const m = state.session.machine;
+    if(!m){ machineWarnings.classList.add('hidden'); machineWarnings.innerHTML = ''; return; }
+    const { errs, notes } = machineProblems(m, state.session.gatesSelected);
+    const all = errs.concat(notes);
+    machineWarnings.classList.toggle('hidden', all.length===0);
+    machineWarnings.innerHTML = all.map(t=>'<div>' + escapeHtml(t) + '</div>').join('');
+  }
+  function setMachinePath(path, value){
+    const parts = path.split('.');
+    let obj = state.session.machine;
+    for(let i=0;i<parts.length-1;i++) obj = obj[parts[i]];
+    obj[parts[parts.length-1]] = value;
+  }
+  function getMachinePath(path){
+    return path.split('.').reduce((o,k)=>o[k], state.session.machine);
+  }
+  machineEnabledBox.addEventListener('change', ()=>{
+    state.session.machine = machineEnabledBox.checked ? defaultMachine() : null;
+    renderMachineFields();
+  });
+  // sliders: update the value live without rebuilding (keeps dragging smooth)
+  machineFields.addEventListener('input', (e)=>{
+    const el = e.target;
+    if(!el.dataset.path || el.type !== 'range') return;
+    const path = el.dataset.path;
+    if(el.dataset.idx !== undefined){
+      const pair = getMachinePath(path).slice();
+      const i = Number(el.dataset.idx);
+      pair[i] = Number(el.value);
+      // keep "from" at or below "to"
+      if(i===0 && pair[0] > pair[1]) pair[1] = pair[0];
+      if(i===1 && pair[1] < pair[0]) pair[0] = pair[1];
+      setMachinePath(path, pair);
+      machineFields.querySelectorAll('input[data-path="' + path + '"]').forEach(r=>{ r.value = pair[Number(r.dataset.idx)]; });
+      machineFields.querySelector('[data-out="' + path + '"]').textContent = pair.map(fmtDeg).join(' to ');
+    } else {
+      const k = path.split('.').pop();
+      const v = clampTo(k, el.value);
+      setMachinePath(path, v);
+      machineFields.querySelector('[data-out="' + path + '"]').textContent = (FORMATTERS[el.dataset.fmt] || String)(v);
+    }
+    updateMachineWarnings();
+  });
+  // selects and switches can change which fields apply, so rebuild
+  machineFields.addEventListener('change', (e)=>{
+    const el = e.target;
+    if(!el.dataset.path || el.type === 'range') return;
+    const path = el.dataset.path;
+    if(el.type === 'checkbox') setMachinePath(path, el.checked);
+    else if(path === 'length') setMachinePath(path, JSON.parse(el.value));
+    else if(path === 'startingLevel') setMachinePath(path, Number(el.value));
+    else setMachinePath(path, el.value);
+    renderMachineFields();
+  });
+  gatesSelectedGrid.addEventListener('change', updateMachineWarnings);
+  renderMachineFields();
 
   function renderSessionTags(){
     const wrap = document.getElementById('sessionTagsWrap');
@@ -1362,9 +1618,10 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     state.currentStep = 0;
     state.session = Object.assign(
       { name:'', type:'', focus:'', gateTiming:'before', notes:'', tags:[], side:'both',
-        gatesSelected:new Array(18).fill(false), numberOfGates:new Array(3).fill(false) },
+        gatesSelected:new Array(18).fill(false), numberOfGates:new Array(3).fill(false), machine:null },
       data.session || {}
     );
+    state.session.machine = normalizeMachine(state.session.machine);
     state.nextPlayer = data.nextPlayer || 1;
     state.nextCone = data.nextCone || 1;
     state.nextBall = data.nextBall || 1;
@@ -1387,6 +1644,7 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
       cb.checked = state.session.numberOfGates[Number(cb.value)-1];
     });
     renderSessionTags();
+    renderMachineFields();
     brandDrillName.textContent = state.session.name;
   }
   function loadDrillFromFile(file){
@@ -1882,7 +2140,12 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     }
     html += '<p><strong>Sets:</strong> ' + escapeHtml(slot.sets || '\u2014') +
              ' &nbsp; <strong>Balls:</strong> ' + escapeHtml(slot.balls || '\u2014') + '</p>';
-    if(sessionMeta){
+    if(sessionMeta && sessionMeta.machine){
+      machineSummaryRows(sessionMeta.machine, sessionMeta.gatesSelected).forEach(([label, val])=>{
+        html += '<p><strong>' + escapeHtml(label) + ':</strong> ' + escapeHtml(val) + '</p>';
+      });
+      if(sessionMeta.notes) html += '<p><strong>Session notes:</strong> ' + escapeHtml(sessionMeta.notes) + '</p>';
+    } else if(sessionMeta){
       html += '<p><strong>Gate timing:</strong> ' + escapeHtml(GATE_TIMING_LABELS[sessionMeta.gateTiming] || GATE_TIMING_LABELS.before) + '</p>';
       const gs = gateNumberList(sessionMeta.gatesSelected);
       const nog = gateNumberList(sessionMeta.numberOfGates);
@@ -2777,11 +3040,15 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     exportCtx.beginPath(); exportCtx.moveTo(x0+pad,y); exportCtx.lineTo(x0+w-pad,y); exportCtx.stroke();
     y += 22;
 
-    const rows = [
-      ['Gate timing', GATE_TIMING_LABELS[state.session.gateTiming] || GATE_TIMING_LABELS.before],
-      ['Gates selected', sessionGatesSelectedText()],
-      ['Number of gates', sessionNumberOfGatesText()]
-    ];
+    // machine sessions show their machine settings; older sessions keep the
+    // fields they were made with
+    const rows = state.session.machine
+      ? machineSummaryRows(state.session.machine, state.session.gatesSelected)
+      : [
+        ['Gate timing', GATE_TIMING_LABELS[state.session.gateTiming] || GATE_TIMING_LABELS.before],
+        ['Gates selected', sessionGatesSelectedText()],
+        ['Number of gates', sessionNumberOfGatesText()]
+      ];
     rows.forEach(([label,val])=>{
       exportCtx.font = "600 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif";
       exportCtx.fillStyle = 'rgba(244,237,225,0.5)';
@@ -2834,6 +3101,10 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     return new Promise(resolve=>{
       if(playing || exporting){ resolve(false); return; }
       if(state.steps.length<2){ flash('Add at least two steps to export an animation.'); resolve(false); return; }
+      if(state.session.machine){
+        const { errs } = machineProblems(state.session.machine, state.session.gatesSelected);
+        if(errs.length){ flash('Machine settings: ' + errs[0]); resolve(false); return; }
+      }
       exporting = true;
       playBtn.disabled = true;
       setControlsEnabled(false);
@@ -2870,7 +3141,7 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
               const tagsAtExport = [...state.session.tags];
               const drillData = captureDrillData();
               if(fb && fb.configured && fb.currentUser){
-                await fb.saveSession({ name: state.session.name, tags: tagsAtExport, blob, drillData });
+                await fb.saveSession({ name: state.session.name, tags: tagsAtExport, blob, drillData, machine: machineForExport(state.session) });
                 saveMsg = 'GIF downloaded and pushed to the shared Library.';
               } else {
                 await libSave({
