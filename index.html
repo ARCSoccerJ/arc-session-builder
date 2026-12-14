@@ -1367,19 +1367,20 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
   const MACHINE_RANGES = {
     gateCount:[1,5,1], distractionGates:[0,10,1], leftRightDeg:[-30,30,1],
     speedMph:[15,50,1], spinPercent:[-100,100,1], elevationDeg:[0,35,1],
-    gateTimingS:[-10,10,0.1], launchTimingS:[0,10,0.1]
+    gateTimingS:[-10,10,0.1], launchTimingS:[0,10,0.1], gateTimeoutS:[0,10,0.5]
   };
   function defaultMachine(){
     return {
       version:1, gameMode:'AUTO_FEED', length:{balls:20}, startingLevel:1,
-      gateCount:1, distractionGates:0, jitter:false, garbageGates:false,
+      gateCount:1, distractionGates:0, jitter:false, garbageGates:false, alternatingGates:false,
       leftRightDeg:0, leftRightRange:[-10,10],
-      suggested:{ speedMph:25, spinPercent:0, elevationDeg:10, elevationRange:[0,10], gateTimingS:0, launchTimingS:3 }
+      suggested:{ speedMph:25, spinPercent:0, elevationDeg:10, elevationRange:[0,10], gateTimingS:0, launchTimingS:3, gateTimeoutS:0 }
     };
   }
   function clampTo(k, v){
     const [lo,hi,step] = MACHINE_RANGES[k];
     v = Math.min(hi, Math.max(lo, Number(v)));
+    if(step === 0.5) return Math.round(v*2)/2;
     return step < 1 ? Math.round(v*10)/10 : Math.round(v);
   }
   // fills any missing fields with defaults and pulls every value into range,
@@ -1393,7 +1394,7 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     if(!MACHINE_LENGTHS.some(([,l])=>JSON.stringify(l)===JSON.stringify(out.length))) out.length = d.length;
     if(!MACHINE_LEVELS.includes(out.startingLevel)) out.startingLevel = 1;
     ['gateCount','distractionGates','leftRightDeg'].forEach(k=>{ out[k] = clampTo(k, out[k]); });
-    ['speedMph','spinPercent','elevationDeg','gateTimingS','launchTimingS'].forEach(k=>{ out.suggested[k] = clampTo(k, out.suggested[k]); });
+    ['speedMph','spinPercent','elevationDeg','gateTimingS','launchTimingS','gateTimeoutS'].forEach(k=>{ out.suggested[k] = clampTo(k, out.suggested[k]); });
     const pair = (arr, k, dflt)=>{
       const a = Array.isArray(arr) && arr.length===2 ? arr.map(v=>clampTo(k,v)) : dflt.slice();
       return a[0] <= a[1] ? a : [a[1], a[0]];
@@ -1401,6 +1402,8 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     out.leftRightRange = pair(out.leftRightRange, 'leftRightDeg', d.leftRightRange);
     out.suggested.elevationRange = pair(out.suggested.elevationRange, 'elevationDeg', d.suggested.elevationRange);
     out.jitter = !!out.jitter; out.garbageGates = !!out.garbageGates; out.version = 1;
+    // Alternating Gates: Auto Feed and Manual Feed only
+    out.alternatingGates = !!out.alternatingGates && (out.gameMode === 'AUTO_FEED' || out.gameMode === 'MANUAL_FEED');
     return out;
   }
   const isArcScore = m => m.gameMode === 'ARC_SCORE';
@@ -1413,6 +1416,7 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
   function modeLabel(k){ const hit = MACHINE_GAME_MODES.find(([key])=>key===k); return hit ? hit[1] : k; }
   const fmtSec = v => (v > 0 ? '+' : '') + Number(v).toFixed(1) + 's';
   const fmtDeg = v => v + '°';
+  const fmtTimeout = v => Number(v) > 0 ? Number(v).toFixed(1) + 's' : 'Off';
 
   // gate numbers the machine may actually pick (garbage gates 9 and 10 drop out)
   function machineEligibleGates(m, gatesSelected){
@@ -1442,11 +1446,13 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     const eg = machineEligibleGates(m, gatesSelected);
     rows.push(['Gates', m.gateCount + ' lit from ' + (eg.length ? eg.join(', ') : 'none')
       + (usesDistraction(m) && m.distractionGates ? ' · ' + m.distractionGates + ' distraction' : '')
-      + (m.garbageGates ? ' · garbage gates on' : '')]);
+      + (m.garbageGates ? ' · garbage gates on' : '')
+      + (m.alternatingGates ? ' · alternating order' : '')]);
     const elev = m.jitter ? s.elevationRange.map(fmtDeg).join('–') : fmtDeg(s.elevationDeg);
     const lr = m.jitter ? m.leftRightRange.map(fmtDeg).join(' to ') : fmtDeg(m.leftRightDeg);
     rows.push(['Suggested', s.speedMph + ' mph · spin ' + s.spinPercent + '% · elevation ' + elev]);
     rows.push(['Timing', 'gate ' + fmtSec(s.gateTimingS) + (usesLaunchTiming(m) ? ' · launch ' + Number(s.launchTimingS).toFixed(1) + 's' : '')
+      + (isArcScore(m) ? '' : ' · gate timeout ' + fmtTimeout(s.gateTimeoutS))
       + ' · left/right ' + lr + (m.jitter ? ' (jitter)' : '')]);
     return rows;
   }
@@ -1477,7 +1483,7 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
   }
   const FORMATTERS = {
     'Gate count': v=>String(v), 'Distraction gates': v=>String(v), 'Left/right': fmtDeg,
-    'Speed': v=>v+' mph', 'Spin': v=>v+'%', 'Elevation': fmtDeg, 'Gate timing': fmtSec, 'Launch time': v=>Number(v).toFixed(1)+'s'
+    'Speed': v=>v+' mph', 'Spin': v=>v+'%', 'Elevation': fmtDeg, 'Gate timing': fmtSec, 'Launch time': v=>Number(v).toFixed(1)+'s', 'Gate timeout': fmtTimeout
   };
 
   function renderMachineFields(){
@@ -1497,6 +1503,7 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     if(usesDistraction(m)) h += mSlider('distractionGates', 'Distraction gates', m.distractionGates, FORMATTERS['Distraction gates']);
     h += mSwitch('jitter', 'Jitter', m.jitter);
     h += mSwitch('garbageGates', 'Garbage gates (ignore 9 &amp; 10)', m.garbageGates);
+    if(usesDistraction(m)) h += mSwitch('alternatingGates', 'Alternating gates (go round the selected gates in number order)', m.alternatingGates);
     h += m.jitter ? mRangePair('leftRightRange', 'leftRightDeg', 'Left/right range', m.leftRightRange)
                   : mSlider('leftRightDeg', 'Left/right', m.leftRightDeg, fmtDeg);
     h += '<div class="m-sub">Suggested <small>— the operator can adjust these when loading</small></div>';
@@ -1506,6 +1513,7 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
                   : mSlider('suggested.elevationDeg', 'Elevation', s.elevationDeg, fmtDeg);
     h += mSlider('suggested.gateTimingS', 'Gate timing', s.gateTimingS, fmtSec);
     if(usesLaunchTiming(m)) h += mSlider('suggested.launchTimingS', 'Launch time', s.launchTimingS, FORMATTERS['Launch time']);
+    if(!isArcScore(m)) h += mSlider('suggested.gateTimeoutS', 'Gate timeout', s.gateTimeoutS, fmtTimeout);
     machineFields.innerHTML = h;
     updateMachineWarnings();
   }
