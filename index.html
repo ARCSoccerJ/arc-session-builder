@@ -1372,7 +1372,7 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
   function defaultMachine(){
     return {
       version:1, gameMode:'AUTO_FEED', length:{balls:20}, startingLevel:1,
-      gateCount:1, distractionGates:0, jitter:false, garbageGates:false, alternatingGates:false,
+      gateCount:1, distractionGates:0, jitter:false, garbageGates:false, alternatingGates:false, alternatingOrder:'NUMBERS',
       leftRightDeg:0, leftRightRange:[-10,10],
       suggested:{ speedMph:25, spinPercent:0, elevationDeg:10, elevationRange:[0,10], gateTimingS:0, launchTimingS:3, gateTimeoutS:0 }
     };
@@ -1404,6 +1404,8 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     out.jitter = !!out.jitter; out.garbageGates = !!out.garbageGates; out.version = 1;
     // Alternating Gates: Auto Feed and Manual Feed only
     out.alternatingGates = !!out.alternatingGates && (out.gameMode === 'AUTO_FEED' || out.gameMode === 'MANUAL_FEED');
+    // Order: NUMBERS (round the gates in number order) or SIDES (right 1-9 / left 10-18 in turn)
+    out.alternatingOrder = out.alternatingGates && out.alternatingOrder === 'SIDES' ? 'SIDES' : 'NUMBERS';
     return out;
   }
   const isArcScore = m => m.gameMode === 'ARC_SCORE';
@@ -1447,7 +1449,7 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     rows.push(['Gates', m.gateCount + ' lit from ' + (eg.length ? eg.join(', ') : 'none')
       + (usesDistraction(m) && m.distractionGates ? ' · ' + m.distractionGates + ' distraction' : '')
       + (m.garbageGates ? ' · garbage gates on' : '')
-      + (m.alternatingGates ? ' · alternating order' : '')]);
+      + (m.alternatingGates ? (m.alternatingOrder === 'SIDES' ? ' · alternating left / right' : ' · alternating, in number order') : '')]);
     const elev = m.jitter ? s.elevationRange.map(fmtDeg).join('–') : fmtDeg(s.elevationDeg);
     const lr = m.jitter ? m.leftRightRange.map(fmtDeg).join(' to ') : fmtDeg(m.leftRightDeg);
     rows.push(['Suggested', s.speedMph + ' mph · spin ' + s.spinPercent + '% · elevation ' + elev]);
@@ -1503,7 +1505,11 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     if(usesDistraction(m)) h += mSlider('distractionGates', 'Distraction gates', m.distractionGates, FORMATTERS['Distraction gates']);
     h += mSwitch('jitter', 'Jitter', m.jitter);
     h += mSwitch('garbageGates', 'Garbage gates (ignore 9 &amp; 10)', m.garbageGates);
-    if(usesDistraction(m)) h += mSwitch('alternatingGates', 'Alternating gates (go round the selected gates in number order)', m.alternatingGates);
+    if(usesDistraction(m)) h += mSwitch('alternatingGates', 'Alternating gates (instead of random)', m.alternatingGates);
+    if(usesDistraction(m) && m.alternatingGates) h += mSelect('alternatingOrder', 'Alternating order', [
+      ['NUMBERS', 'In order (round the gates by number)'],
+      ['SIDES', 'Left / right (swap sides every ball)'],
+    ], m.alternatingOrder === 'SIDES' ? 'SIDES' : 'NUMBERS');
     h += m.jitter ? mRangePair('leftRightRange', 'leftRightDeg', 'Left/right range', m.leftRightRange)
                   : mSlider('leftRightDeg', 'Left/right', m.leftRightDeg, fmtDeg);
     h += '<div class="m-sub">Suggested <small>— the operator can adjust these when loading</small></div>';
