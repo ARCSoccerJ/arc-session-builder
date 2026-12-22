@@ -1354,7 +1354,8 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
   // everything else is fixed by the session.
   const MACHINE_GAME_MODES = [
     ['AUTO_FEED','Auto Feed'], ['MANUAL_FEED','Manual Feed'], ['TIC_TAC_TOE','Tic-Tac-Toe'],
-    ['FOUR_SQUARE','Four Square'], ['PARK_IT','Park It'], ['ARC_SCORE','ARC Score']
+    ['FOUR_SQUARE','Four Square'], ['PARK_IT','Park It'], ['ARC_SCORE','ARC Score'],
+    ['GATE_DEFENSE','Gate Defense'], ['METEORS','Meteors']
   ];
   const MACHINE_LENGTHS = [
     ['10 Balls',{balls:10}], ['20 Balls',{balls:20}], ['30 Balls',{balls:30}], ['40 Balls',{balls:40}], ['50 Balls',{balls:50}],
@@ -1367,12 +1368,13 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
   const MACHINE_RANGES = {
     gateCount:[1,5,1], distractionGates:[0,10,1], leftRightDeg:[-30,30,1],
     speedMph:[15,50,1], spinPercent:[-100,100,1], elevationDeg:[0,35,1],
-    gateTimingS:[-10,10,0.1], launchTimingS:[0,10,0.1], gateTimeoutS:[0,10,0.5]
+    gateTimingS:[-10,10,0.1], launchTimingS:[0,10,0.1], gateTimeoutS:[0,10,0.5],
+    meteorTimerS:[3,60,1]
   };
   function defaultMachine(){
     return {
       version:1, gameMode:'AUTO_FEED', length:{balls:20}, startingLevel:1,
-      gateCount:1, distractionGates:0, jitter:false, garbageGates:false, alternatingGates:false, alternatingOrder:'NUMBERS', multiplayerAllowed:false,
+      gateCount:1, distractionGates:0, jitter:false, garbageGates:false, alternatingGates:false, alternatingOrder:'NUMBERS', multiplayerAllowed:false, meteorTimerS:20,
       leftRightDeg:0, leftRightRange:[-10,10],
       suggested:{ speedMph:25, spinPercent:0, elevationDeg:10, elevationRange:[0,10], gateTimingS:0, launchTimingS:3, gateTimeoutS:0 }
     };
@@ -1393,7 +1395,7 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     if(!MACHINE_GAME_MODES.some(([k])=>k===out.gameMode)) out.gameMode = d.gameMode;
     if(!MACHINE_LENGTHS.some(([,l])=>JSON.stringify(l)===JSON.stringify(out.length))) out.length = d.length;
     if(!MACHINE_LEVELS.includes(out.startingLevel)) out.startingLevel = 1;
-    ['gateCount','distractionGates','leftRightDeg'].forEach(k=>{ out[k] = clampTo(k, out[k]); });
+    ['gateCount','distractionGates','leftRightDeg','meteorTimerS'].forEach(k=>{ out[k] = clampTo(k, out[k]); });
     ['speedMph','spinPercent','elevationDeg','gateTimingS','launchTimingS','gateTimeoutS'].forEach(k=>{ out.suggested[k] = clampTo(k, out.suggested[k]); });
     const pair = (arr, k, dflt)=>{
       const a = Array.isArray(arr) && arr.length===2 ? arr.map(v=>clampTo(k,v)) : dflt.slice();
@@ -1411,6 +1413,9 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     return out;
   }
   const isArcScore = m => m.gameMode === 'ARC_SCORE';
+  // Gate Defense and Meteors run until the player is out and choose their own targets:
+  // no length, gate count, gate timing or gate timeout. Meteors has its own timer.
+  const isArcade = m => m.gameMode === 'GATE_DEFENSE' || m.gameMode === 'METEORS';
   const usesLaunchTiming = m => m.gameMode !== 'ARC_SCORE' && m.gameMode !== 'MANUAL_FEED';
   const usesDistraction = m => m.gameMode === 'AUTO_FEED' || m.gameMode === 'MANUAL_FEED';
   function lengthLabel(len){
@@ -1431,7 +1436,7 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     const picked = gateNumberList(gatesSelected);
     const eligible = machineEligibleGates(m, gatesSelected);
     if(!picked.length) errs.push('Select the gates the machine may pick from (Gates Selected, above).');
-    else if(eligible.length < m.gateCount) errs.push('Gate count is ' + m.gateCount + ' but only ' + eligible.length + ' usable gate' + (eligible.length===1?' is':'s are') + ' selected.');
+    else if(!isArcade(m) && eligible.length < m.gateCount) errs.push('Gate count is ' + m.gateCount + ' but only ' + eligible.length + ' usable gate' + (eligible.length===1?' is':'s are') + ' selected.');
     if(m.garbageGates && picked.some(n=>n===9 || n===10)) notes.push('Garbage gates is on, so gates 9 and 10 will be ignored.');
     return { errs, notes };
   }
@@ -1446,8 +1451,18 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     m = normalizeMachine(m);
     if(!m) return [];
     const s = m.suggested;
-    const rows = [['Machine', modeLabel(m.gameMode) + ' · ' + (isArcScore(m) ? 'Start level ' + m.startingLevel : lengthLabel(m.length))]];
+    const rows = [['Machine', modeLabel(m.gameMode) + ' · ' + (isArcScore(m) ? 'Start level ' + m.startingLevel
+      : m.gameMode === 'METEORS' ? 'meteor timer ' + m.meteorTimerS + ' s · until a meteor blows up'
+      : isArcade(m) ? 'until the lives run out' : lengthLabel(m.length))]];
     const eg = machineEligibleGates(m, gatesSelected);
+    if(isArcade(m)){
+      const elev0 = m.jitter ? s.elevationRange.map(fmtDeg).join('–') : fmtDeg(s.elevationDeg);
+      const lr0 = m.jitter ? m.leftRightRange.map(fmtDeg).join(' to ') : fmtDeg(m.leftRightDeg);
+      if(m.gameMode === 'METEORS') rows.push(['Gates', 'meteors appear on ' + (eg.length ? eg.join(', ') : 'none')]);
+      rows.push(['Suggested', s.speedMph + ' mph · spin ' + s.spinPercent + '% · elevation ' + elev0]);
+      rows.push(['Timing', 'launch ' + Number(s.launchTimingS).toFixed(1) + 's · left/right ' + lr0 + (m.jitter ? ' (jitter)' : '')]);
+      return rows;
+    }
     rows.push(['Gates', m.gateCount + ' lit from ' + (eg.length ? eg.join(', ') : 'none')
       + (usesDistraction(m) && m.distractionGates ? ' · ' + m.distractionGates + ' distraction' : '')
       + (m.garbageGates ? ' · garbage gates on' : '')
@@ -1488,7 +1503,8 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
   }
   const FORMATTERS = {
     'Gate count': v=>String(v), 'Distraction gates': v=>String(v), 'Left/right': fmtDeg,
-    'Speed': v=>v+' mph', 'Spin': v=>v+'%', 'Elevation': fmtDeg, 'Gate timing': fmtSec, 'Launch time': v=>Number(v).toFixed(1)+'s', 'Gate timeout': fmtTimeout
+    'Speed': v=>v+' mph', 'Spin': v=>v+'%', 'Elevation': fmtDeg, 'Gate timing': fmtSec, 'Launch time': v=>Number(v).toFixed(1)+'s', 'Gate timeout': fmtTimeout,
+    'Meteor timer': v=>v+' s'
   };
 
   function renderMachineFields(){
@@ -1499,12 +1515,16 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     const s = m.suggested;
     let h = '';
     h += mSelect('gameMode', 'Game mode', MACHINE_GAME_MODES, m.gameMode);
-    if(isArcScore(m)){
+    if(isArcade(m)){
+      h += '<div class="m-sub">' + (m.gameMode === 'METEORS' ? 'Runs until a meteor blows up' : 'Runs until the lives run out')
+        + ' <small>— the game picks its own targets, so length, gate count, gate timing and gate timeout don’t apply</small></div>';
+      if(m.gameMode === 'METEORS') h += mSlider('meteorTimerS', 'Meteor timer', m.meteorTimerS, FORMATTERS['Meteor timer']);
+    } else if(isArcScore(m)){
       h += mSelect('startingLevel', 'Starting level', MACHINE_LEVELS.map(l=>[String(l),'Level '+l]), String(m.startingLevel));
     } else {
       h += mSelect('length', 'Session length', MACHINE_LENGTHS.map(([t,l])=>[JSON.stringify(l),t]), JSON.stringify(m.length));
     }
-    h += mSlider('gateCount', 'Gate count', m.gateCount, FORMATTERS['Gate count']);
+    if(!isArcade(m)) h += mSlider('gateCount', 'Gate count', m.gateCount, FORMATTERS['Gate count']);
     if(usesDistraction(m)) h += mSlider('distractionGates', 'Distraction gates', m.distractionGates, FORMATTERS['Distraction gates']);
     h += mSwitch('jitter', 'Jitter', m.jitter);
     h += mSwitch('garbageGates', 'Garbage gates (ignore 9 &amp; 10)', m.garbageGates);
@@ -1521,9 +1541,9 @@ var QRCode;!function(){function a(a){this.mode=c.MODE_8BIT_BYTE,this.data=a,this
     h += mSlider('suggested.spinPercent', 'Spin', s.spinPercent, FORMATTERS['Spin']);
     h += m.jitter ? mRangePair('suggested.elevationRange', 'elevationDeg', 'Elevation range', s.elevationRange)
                   : mSlider('suggested.elevationDeg', 'Elevation', s.elevationDeg, fmtDeg);
-    h += mSlider('suggested.gateTimingS', 'Gate timing', s.gateTimingS, fmtSec);
+    if(!isArcade(m)) h += mSlider('suggested.gateTimingS', 'Gate timing', s.gateTimingS, fmtSec);
     if(usesLaunchTiming(m)) h += mSlider('suggested.launchTimingS', 'Launch time', s.launchTimingS, FORMATTERS['Launch time']);
-    if(!isArcScore(m)) h += mSlider('suggested.gateTimeoutS', 'Gate timeout', s.gateTimeoutS, fmtTimeout);
+    if(!isArcScore(m) && !isArcade(m)) h += mSlider('suggested.gateTimeoutS', 'Gate timeout', s.gateTimeoutS, fmtTimeout);
     machineFields.innerHTML = h;
     updateMachineWarnings();
   }
